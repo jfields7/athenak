@@ -81,6 +81,17 @@ class PolytropeEOS {
   Real GetEFromRho(Real rho) const {
     return rho + kappa*Kokkos::pow(rho, gamma)/(gamma - 1.0);
   }
+
+  template<LocationTag loc>
+  KOKKOS_INLINE_FUNCTION
+  Real GetSoundSpeedSquaredFromRho(Real rho) const {
+    if (rho <= 0) {
+      return 0;
+    }
+    Real P = GetPFromRho<loc>(rho);
+    return ((gamma - 1.0)*gamma*P)/((gamma - 1.0)*rho + gamma*P);
+  }
+
 };
 
 } // namespace tov

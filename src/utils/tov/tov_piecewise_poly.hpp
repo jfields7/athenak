@@ -84,6 +84,16 @@ class PiecewisePolytropeEOS: public Primitive::PiecewisePolytrope {
     int p = FindPiece(nb);
     return GetColdEnergy(nb, p);
   }
+
+  template<LocationTag loc>
+  KOKKOS_INLINE_FUNCTION
+  Real GetSoundSpeedSquaredFromRho(Real rho) const {
+    Real nb = rho/mb;
+    int p = FindPiece(nb);
+    Real P_cold = GetColdPressure(nb, p);
+    Real e_cold = GetColdEnergy(nb, p);
+    return gamma_pieces[p]*P_cold/(P_cold + e_cold);
+  }
 };
 
 } // namespace tov

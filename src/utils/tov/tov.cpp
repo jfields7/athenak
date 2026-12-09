@@ -19,6 +19,8 @@ TOVStar::TOVStar(ParameterInput* pin) {
   dr = pin->GetReal("problem", "dr");
 
   dfloor = pin->GetOrAddReal("problem", "rho_cut", rhoc*1e-10);
+
+  spaced_isotropically = false;
 }
 
 } // namespace tov

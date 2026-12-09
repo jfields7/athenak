@@ -74,15 +74,43 @@ class TOVStar {
 
   KOKKOS_INLINE_FUNCTION
   int FindIsotropicIndex(Real r_iso) const {
-    // Perform a bisection search to find the closest index to the requested isotropic
-    // point.
+    // Return the lower index of an interpolation interval, including at the surface.
+    if (r_iso <= 0.0) return 0;
+    if (r_iso >= R_edge_iso) return n_r - 1;
+    if (spaced_isotropically) {
+      int idx = static_cast<int>(r_iso/dr);
+      return (idx < n_r) ? idx : n_r - 1;
+    }
+
     const auto &R_iso_l = R_iso.d_view;
     int lb = 0;
     int ub = n_r;
-    int idx = lb;
-    while (R_iso_l(lb+1) < r_iso) {
-      idx = (lb + ub)/2;
-      if (R_iso_l(idx) < r_iso) {
+    while (ub - lb > 1) {
+      int idx = (lb + ub)/2;
+      if (R_iso_l(idx) <= r_iso) {
+        lb = idx;
+      } else {
+        ub = idx;
+      }
+    }
+    return lb;
+  }
+
+  KOKKOS_INLINE_FUNCTION
+  int FindSchwarzschildIndex(Real r) const {
+    if (r <= 0.0) return 0;
+    if (r >= R_edge) return n_r - 1;
+    if (!spaced_isotropically) {
+      int idx = static_cast<int>(r/dr);
+      return (idx < n_r) ? idx : n_r - 1;
+    }
+
+    const auto &R_l = R.d_view;
+    int lb = 0;
+    int ub = n_r;
+    while (ub - lb > 1) {
+      int idx = (lb + ub)/2;
+      if (R_l(idx) <= r) {
         lb = idx;
       } else {
         ub = idx;
@@ -99,7 +127,7 @@ class TOVStar {
       return;
     }
 
-    int idx = static_cast<int>(r/dr);
+    int idx = FindSchwarzschildIndex(r);
     const auto &R_l = R.d_view;
     const auto &alps_l = alpha.d_view;
     const auto &Ms_l = M.d_view;
@@ -116,8 +144,7 @@ class TOVStar {
       alp = (1. - m/(2.*r_iso))/(1. + m/(2.*r_iso));
       return;
     }
-    // Because isotropic coordinates are not evenly spaced, we need to search for the
-    // right index.
+    // Use direct indexing or bisection according to the radial spacing.
     const auto &R_iso_l = R_iso.d_view;
     int idx = FindIsotropicIndex(r_iso);
     const auto &alps_l = alpha.d_view;
@@ -152,6 +179,13 @@ class TOVStar {
   KOKKOS_INLINE_FUNCTION
   void GetPandRhoIso(const TOVEOS& eos, Real r, Real &rho, Real &p) const;
 
+  template<class TOVEOS>
+  void RespaceIsotropically(const TOVEOS& eos);
+
+  template<class TOVEOS>
+  void AddBlackHole(const TOVEOS& eos, const Real mass,
+                    const Real tol=1e-6, const int max_iters=30);
+
  public:
   Real rhoc;
   Real dfloor;
@@ -164,6 +198,11 @@ class TOVStar {
   DualArray1D<Real> M; // Integrated mass, M(r)
   DualArray1D<Real> P; // Pressure, P(r)
   DualArray1D<Real> alpha; // Lapse, \alpha(r)
+  
+  // Solution for adding a puncture at the center of the star
+  Real m_bh;
+  DualArray1D<Real> u; // Correction term to the conformal factor.
+  bool spaced_isotropically; // Flag to mark that the TOV is spaced isotropically.
 
   Real R_edge; // Radius of star
   Real R_edge_iso; // Radius of star in isotropic coordinates
@@ -273,8 +312,8 @@ TOVStar TOVStar::ConstructTOV(ParameterInput *pin, TOVEOS& eos, bool verbose) {
   P(n_r) = tov.pfloor;
   M(n_r) = tov.M_edge;
   alp(n_r) = Interpolate(tov.R_edge, R(n_r-1), R(n_r), alp(n_r-1), alp(n_r));
-  R(n_r) = tov.R_edge;
   R_iso(n_r) = Interpolate(tov.R_edge, R(n_r-1), R(n_r), R_iso(n_r-1), R_iso(n_r));
+  R(n_r) = tov.R_edge;
 
   for (int i = 0; i <= n_r; i++) {
     alp(i) = exp(alp(i));
@@ -333,7 +372,7 @@ void TOVStar::GetPrimitivesAtPoint(const TOVEOS& eos, Real r,
     return;
   }
   // Get the lower index for where our point must be located.
-  int idx = static_cast<int>(r/dr);
+  int idx = FindSchwarzschildIndex(r);
   const auto &R_l = R.d_view;
   const auto &Ps_l = P.d_view;
   const auto &alps_l = alpha.d_view;
@@ -358,9 +397,7 @@ void TOVStar::GetPrimitivesAtIsoPoint(const TOVEOS& eos, Real r_iso,
     alp = (1. - m/(2.*r_iso))/(1. + m/(2.*r_iso));
     return;
   }
-  // Because the isotropic coordinates are not evenly spaced, we need to search to find
-  // the right index. We can set a lower bound because r_iso <= r, and then we choose the
-  // edge of the star as an upper bound.
+  // Use direct indexing or bisection according to the radial spacing.
   const auto &R_iso_l = R_iso.d_view;
   int idx = FindIsotropicIndex(r_iso);
   const auto &Ps_l = P.d_view;
@@ -391,7 +428,7 @@ void TOVStar::GetPandRho(const TOVEOS& eos, Real r, Real &rho, Real &p) const {
     return;
   }
   // Get the lower index for where our point must be located.
-  int idx = static_cast<int>(r/dr);
+  int idx = FindSchwarzschildIndex(r);
   const auto &R_l = R.d_view;
   const auto &Ps_l = P.d_view;
   // Interpolate to get the pressure
@@ -407,8 +444,7 @@ void TOVStar::GetPandRhoIso(const TOVEOS& eos, Real r, Real &rho, Real &p) const
     p   = 0.;
     return;
   }
-  // We need to search to find the right index because isotropic coordinates aren't
-  // evenly spaced.
+  // Use direct indexing or bisection according to the radial spacing.
   int idx = FindIsotropicIndex(r);
   const auto R_iso_l = R_iso.d_view;
   const auto &Ps_l = P.d_view;
@@ -416,6 +452,214 @@ void TOVStar::GetPandRhoIso(const TOVEOS& eos, Real r, Real &rho, Real &p) const
   rho = eos.template GetRhoFromP<LocationTag::Device>(p);
 }
 
+// Interpolate the star to be evenly spaced in isotropic coordinates
+template<class TOVEOS>
+void TOVStar::RespaceIsotropically(const TOVEOS& eos) {
+  // n_r is the surface index, so there are n_r intervals from the center to the edge.
+  // Keep both endpoints and interpolate all stored quantities onto a uniform isotropic
+  // grid before replacing the original data.
+  R.template sync<HostMemSpace>();
+  R_iso.template sync<HostMemSpace>();
+  M.template sync<HostMemSpace>();
+  P.template sync<HostMemSpace>();
+  alpha.template sync<HostMemSpace>();
+
+  auto &R_l = R.h_view;
+  auto &R_iso_l = R_iso.h_view;
+  auto &M_l = M.h_view;
+  auto &P_l = P.h_view;
+  auto &alpha_l = alpha.h_view;
+  HostArray2D<Real> interp("tov_iso_interp", 4, n_r + 1);
+  dr = R_edge_iso/n_r;
+
+  int idx = 0;
+  for (int i = 1; i < n_r; i++) {
+    Real r_iso = i*dr;
+    while (idx < n_r - 1 && R_iso_l(idx+1) < r_iso) {
+      idx++;
+    }
+    Real r0 = R_iso_l(idx);
+    Real r1 = R_iso_l(idx+1);
+    interp(0,i) = Interpolate(r_iso, r0, r1, R_l(idx), R_l(idx+1));
+    interp(1,i) = Interpolate(r_iso, r0, r1, M_l(idx), M_l(idx+1));
+    interp(2,i) = Interpolate(r_iso, r0, r1, P_l(idx), P_l(idx+1));
+    interp(3,i) = Interpolate(r_iso, r0, r1, alpha_l(idx), alpha_l(idx+1));
+  }
+
+  for (int i = 1; i < n_r; i++) {
+    R_l(i) = interp(0,i);
+    M_l(i) = interp(1,i);
+    P_l(i) = interp(2,i);
+    alpha_l(i) = interp(3,i);
+  }
+  for (int i = 0; i <= n_r; i++) {
+    R_iso_l(i) = (i == n_r) ? R_edge_iso : i*dr;
+  }
+
+  R.template modify<HostMemSpace>();
+  R_iso.template modify<HostMemSpace>();
+  M.template modify<HostMemSpace>();
+  P.template modify<HostMemSpace>();
+  alpha.template modify<HostMemSpace>();
+
+  R.template sync<DevExeSpace>();
+  R_iso.template sync<DevExeSpace>();
+  M.template sync<DevExeSpace>();
+  P.template sync<DevExeSpace>();
+  alpha.template sync<DevExeSpace>();
+
+  spaced_isotropically = true;
+}
+
+// Add a small black hole of a fixed mass inside the neutron star using the method of
+// 2102.09574. This assumes that RespaceIsotropically has already been called.
+template<class TOVEOS>
+void TOVStar::AddBlackHole(const TOVEOS& eos, const Real mass,
+                          const Real tol, const int max_iters) {
+  // Allocate space for the correction factor.
+  Kokkos::realloc(u, npoints);
+
+  // Step 1: Initialize the correction factor to zero.
+  m_bh = mass;
+  Kokkos::deep_copy(u.h_view, 0.0);
+
+  const auto &R_l = R.h_view;
+  const auto &R_iso_l = R_iso.h_view;
+  const auto &P_l = P.h_view;
+  auto &u_l = u.h_view;
+  HostArray1D<Real> residual("tov_bh_residual", n_r + 1);
+  HostArray1D<Real> source("tov_bh_source", n_r);
+  HostArray1D<Real> source_deriv("tov_bh_source_deriv", n_r);
+  HostArray1D<Real> upper("tov_bh_upper", n_r);
+  HostArray1D<Real> next_u("tov_bh_next_u", n_r + 1);
+
+  // Step 2: Start looping over the solution
+  bool converged = false;
+  Real initial_norm = 0.0;
+  Real relative_change = INFINITY;
+  for (int n = 0; n < max_iters; n++) {
+    // Step 3: Require relative residual reduction and relative iterate change below tol.
+    for (int i = 0; i < n_r; i++) {
+      Real r = R_iso_l(i);
+      Real psi2 = (i == 0) ? R_l(1)/R_iso_l(1) : R_l(i)/r;
+      Real psi_ns = sqrt(psi2);
+      Real rho = eos.template GetRhoFromP<LocationTag::Host>(P_l(i));
+      Real e = eos.template GetEFromRho<LocationTag::Host>(rho);
+      Real rho_bar = psi2*psi2*psi2*e;
+
+      // For m = -6, evaluate the reciprocal difference without cancellation.
+      // At a nonzero-mass puncture, 1/psi tends to zero.
+      Real g;
+      source_deriv(i) = 0.0;
+      if (i == 0 && mass > 0.0) {
+        g = 2.0*M_PI*rho_bar/psi_ns;
+      } else {
+        Real psi_bh = (i == 0) ? 0.0 : mass/(2.0*r);
+        Real delta_psi = psi_bh + u_l(i);
+        Real psi_total = psi_ns + delta_psi;
+        g = 2.0*M_PI*rho_bar*delta_psi/(psi_ns*psi_total);
+        source_deriv(i) = 2.0*M_PI*rho_bar/(psi_total*psi_total);
+      }
+
+      source(i) = g;
+      if (i == 0) {
+        // Regular limit: 3*u''(0) = g(0), with u'(0) = 0.
+        residual(i) = 6.0*(u_l(1) - u_l(0))/(dr*dr) - g;
+      } else {
+        residual(i) = r*(u_l(i+1) - 2.0*u_l(i) + u_l(i-1))/(dr*dr)
+                      + (u_l(i+1) - u_l(i-1))/dr - r*g;
+      }
+    }
+
+    // Second-order backward derivative for the surface Robin condition.
+    // For a single interval, use the quadratic implied by u'(0) = 0.
+    Real du = (n_r == 1) ? 2.0*(u_l(1) - u_l(0))/dr
+                        : (3.0*u_l(n_r) - 4.0*u_l(n_r-1) + u_l(n_r-2))/(2.0*dr);
+    residual(n_r) = du + u_l(n_r)/R_edge_iso;
+
+    Real norm = 0.0;
+    for (int i = 0; i <= n_r; i++) {
+      norm = isfinite(residual(i)) ? fmax(norm, fabs(residual(i))) : INFINITY;
+    }
+    if (n == 0) initial_norm = norm;
+    if (norm == 0.0 || (isfinite(norm) && isfinite(initial_norm)
+                       && norm <= tol*initial_norm && relative_change <= tol)) {
+      converged = true;
+      break;
+    }
+
+    // Step 4: Perform a single iteration of the solution.
+    // For a TOV solution with total energy density e, conformal factor \psi_{NS}, and a
+    // black hole with conformal factor \psi_{BH}, we want to solve for the correction
+    // factor u as
+    // L(u) = r g(u),
+    // where L(u) = r u''(r) + 2u'(r)
+    // and g(u) = -2\pi \bar{\rho} ((\psi_{NS} + \psi_{BH} + u)^{5+m}
+    //                             - \psi_{NS}^{5+m}), with \bar{\rho} = \psi_{NS}^6 e.
+    //
+    // For a guess of the solution u_n, we can linearize the solution and construct an
+    // update as
+    // L(u_{n+1}) - r g'(u_n) u_{n+1} = r (g(u_n) - g'(u_n) u_n)
+    //
+    // We enforce the following BCs:
+    // u'(0) = 0 => 3u''(0) = g(0, u(0))
+    // u'(R) + u(R)/R = 0.
+    //
+    // We assume that m = -6 as in 2102.09574, and we discretize the solution with
+    // second-order-accurate finite differences. This reduces the linear solve to a
+    // tridiagonal system, which can be solved in O(n) time.
+
+    // Solve directly for u_{n+1}: [L - r*g'(u_n)] u_{n+1} = r*(g - g'*u_n).
+    // Forward elimination stores only the normalized upper diagonal and RHS.
+    Real diag = -6.0/(dr*dr) - source_deriv(0);
+    upper(0) = (6.0/(dr*dr))/diag;
+    next_u(0) = (source(0) - source_deriv(0)*u_l(0))/diag;
+    for (int i = 1; i < n_r; i++) {
+      Real r = R_iso_l(i);
+      Real lower = r/(dr*dr) - 1.0/dr;
+      diag = -2.0*r/(dr*dr) - r*source_deriv(i);
+      Real pivot = diag - lower*upper(i-1);
+      upper(i) = (r/(dr*dr) + 1.0/dr)/pivot;
+      Real rhs = r*(source(i) - source_deriv(i)*u_l(i));
+      next_u(i) = (rhs - lower*next_u(i-1))/pivot;
+    }
+
+    // Eliminate the extra entry in the three-point Robin row using the already
+    // reduced row n_r - 2, then eliminate row n_r - 1.
+    Real lower = -2.0/dr;
+    diag = 3.0/(2.0*dr) + 1.0/R_edge_iso;
+    Real rhs = 0.0;
+    if (n_r > 1) {
+      Real extra = 1.0/(2.0*dr);
+      lower -= extra*upper(n_r-2);
+      rhs -= extra*next_u(n_r-2);
+    } else {
+      diag = 2.0/dr + 1.0/R_edge_iso;
+    }
+    next_u(n_r) = (rhs - lower*next_u(n_r-1))/(diag - lower*upper(n_r-1));
+
+    // Back substitution, followed by replacing u_n with u_{n+1} on the host.
+    for (int i = n_r - 1; i >= 0; i--) {
+      next_u(i) -= upper(i)*next_u(i+1);
+    }
+    Real change_norm = 0.0;
+    Real u_norm = 0.0;
+    for (int i = 0; i <= n_r; i++) {
+      Real change = fabs(next_u(i) - u_l(i));
+      Real value = fabs(next_u(i));
+      change_norm = isfinite(change) ? fmax(change_norm, change) : INFINITY;
+      u_norm = isfinite(value) ? fmax(u_norm, value) : INFINITY;
+      u_l(i) = next_u(i);
+    }
+    relative_change = (u_norm > 0.0) ? change_norm/u_norm
+                                    : (change_norm == 0.0 ? 0.0 : INFINITY);
+  }
+
+  u.template modify<HostMemSpace>();
+  if (converged) {
+    u.template sync<DevExeSpace>();
+  }
+}
 
 } // namespace tov
 

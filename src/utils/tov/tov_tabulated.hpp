@@ -26,6 +26,7 @@ class TabulatedEOS {
   DualArray1D<Real> m_log_p;
   DualArray1D<Real> m_log_e;
   DualArray1D<Real> m_ye;
+  DualArray1D<Real> m_cs2;
 
   Real dlrho;
   Real lrho_min;
@@ -120,6 +121,13 @@ class TabulatedEOS {
     le_min = m_log_e.h_view(0);
     le_max = m_log_e.h_view(m_nn-1);
 
+    // Read sound speed
+    test_field(table.HasField("cs2"), "cs2");
+    Real * table_cs2 = table["cs2"];
+    for (size_t in = 0; in < m_nn; in++) {
+      m_cs2.h_view(in) = table_cs2[in];
+    }
+
     // Read electron fraction (optional)
     if (has_ye) {
       Real * table_ye = table["Y[e]"];
@@ -138,11 +146,13 @@ class TabulatedEOS {
     m_log_rho.template modify<HostMemSpace>();
     m_log_p.template modify<HostMemSpace>();
     m_log_e.template modify<HostMemSpace>();
+    m_cs2.template modify<HostMemSpace>();
     if (has_ye) {m_ye.template modify<HostMemSpace>();}
 
     m_log_rho.template sync<DevExeSpace>();
     m_log_p.template sync<DevExeSpace>();
     m_log_e.template sync<DevExeSpace>();
+    m_cs2.template sync<DevExeSpace>();
     if (has_ye) {m_ye.template sync<DevExeSpace>();}
   }
 
@@ -211,6 +221,20 @@ class TabulatedEOS {
       return 0.0;
     }
     return GetRhoFromVar<loc>(lP, m_log_p);
+  }
+
+  template<LocationTag loc>
+  KOKKOS_INLINE_FUNCTION
+  Real GetSoundSpeedSquaredFromRho(Real rho) const {
+    Real lrho = log(rho);
+    if (lrho < lrho_min) {
+      return 0.0;
+    }
+    int lb = static_cast<int>((lrho-lrho_min)/dlrho);
+    int ub = lb + 1;
+    auto& lrho_view = GetView<loc>(m_log_rho);
+    auto& cs2_view = GetView<loc>(m_cs2);
+    return Interpolate(lrho, lrho_view(lb), lrho_view(ub), cs2_view(lb), cs2_view(ub));
   }
 
  private:
