@@ -206,7 +206,7 @@ void ComputeBondiSolution(TOVEOS& eos) {
 }
 
 template<class TOVEOS>
-void SetupPuncture(ParameterInput *pin, Mesh* pmy_mesh_) {
+void SetupPuncture(ParameterInput *pin, Mesh* pmy_mesh_, const bool restart) {
   Real rho = pin->GetOrAddReal("problem", "rhoc", 1.28e-3);
   Real mass = pin->GetOrAddReal("problem", "mass", 1.0e-3);
   Real lapse = pin->GetOrAddReal("problem", "lapse", 1.0);
@@ -232,6 +232,11 @@ void SetupPuncture(ParameterInput *pin, Mesh* pmy_mesh_) {
   }
 
   ComputeBondiSolution(eos);
+
+  // Don't update the solution, just return.
+  if (restart) {
+    return;
+  }
 
   //auto& u0_ = pmbp->pmhd->u0;
   auto& w0_ = pmbp->pmhd->w0;
@@ -389,21 +394,28 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
   // Select the right TOV template based on the EOS we need.
   if (pmbp->pdyngr->eos_policy == DynGRMHD_EOS::eos_ideal) {
     user_bcs_func = &FixedBC<tov::PolytropeEOS>;
-    SetupPuncture<tov::PolytropeEOS>(pin, pmy_mesh_);
+    SetupPuncture<tov::PolytropeEOS>(pin, pmy_mesh_, restart);
   } else if (pmbp->pdyngr->eos_policy == DynGRMHD_EOS::eos_compose) {
     user_bcs_func = &FixedBC<tov::TabulatedEOS>;
-    SetupPuncture<tov::TabulatedEOS>(pin, pmy_mesh_);
+    SetupPuncture<tov::TabulatedEOS>(pin, pmy_mesh_, restart);
   } else if (pmbp->pdyngr->eos_policy == DynGRMHD_EOS::eos_hybrid) {
     user_bcs_func = &FixedBC<tov::TabulatedEOS>;
-    SetupPuncture<tov::TabulatedEOS>(pin, pmy_mesh_);
+    SetupPuncture<tov::TabulatedEOS>(pin, pmy_mesh_, restart);
   } else if (pmbp->pdyngr->eos_policy == DynGRMHD_EOS::eos_piecewise_poly) {
     user_bcs_func = &FixedBC<tov::PiecewisePolytropeEOS>;
-    SetupPuncture<tov::PiecewisePolytropeEOS>(pin, pmy_mesh_);
+    SetupPuncture<tov::PiecewisePolytropeEOS>(pin, pmy_mesh_, restart);
   } else {
     std::cout << "### WARNING in " << __FILE__ << " at line " << __LINE__ << std::endl
               << "Unknown EOS requested for TOV star problem" << std::endl
               << "Defaulting to fixed polytropic EOS" << std::endl;
-    SetupPuncture<tov::PolytropeEOS>(pin, pmy_mesh_);
+    SetupPuncture<tov::PolytropeEOS>(pin, pmy_mesh_, restart);
+  }
+
+  pmbp->pcoord->UpdateExcisionMasks();
+
+  // Once we've recomputed the Bondi solution, we don't need to update anything else.
+  if (restart) {
+    return;
   }
 
   // Mesh block info for loop limits
@@ -412,8 +424,6 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
   int n1 = indcs.nx1 + 2*ng;
   int n2 = (indcs.nx2 > 1) ? (indcs.nx2 + 2*ng) : 1;
   int n3 = (indcs.nx3 > 1) ? (indcs.nx3 + 2*ng) : 1;
-
-  pmbp->pcoord->UpdateExcisionMasks();
 
   // Convert primitives to conserved
   pmbp->pdyngr->PrimToConInit(0, (n1-1), 0, (n2-1), 0, (n3-1));
