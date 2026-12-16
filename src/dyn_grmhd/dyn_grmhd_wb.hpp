@@ -390,8 +390,10 @@ void WellBalancedCellT(const int m, const int k, const int j, const int i,
     } else if constexpr (recon == ReconstructionMethod::teno) {
       TENO(dPhatm2, dPhatm1, 0, dPhatp1, dPhatp2, Phatl, Phatr);
     }
-    if (Phatl + Peqhatp12 >= 0 && Phatr + Peqhatm12 >= 0) {
+    if (Phatl + Peqhatp12 >= 0) {
       wl(m, IPR, k + dk, j + dj, i + di) = (Phatl + Peqhatp12)/volp12;
+    }
+    if (Phatr + Peqhatm12 >= 0) {
       wr(m, IPR, k, j, i) = (Phatr + Peqhatm12)/volm12;
     }
   }
