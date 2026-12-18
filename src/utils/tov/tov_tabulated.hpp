@@ -26,6 +26,7 @@ class TabulatedEOS {
   DualArray1D<Real> m_log_p;
   DualArray1D<Real> m_log_e;
   DualArray1D<Real> m_ye;
+  DualArray1D<Real> m_log_h;
 
   Real dlrho;
   Real lrho_min;
@@ -34,6 +35,8 @@ class TabulatedEOS {
   Real lP_max;
   Real le_min;
   Real le_max;
+  Real lh_min;
+  Real lh_max;
 
   bool has_ye = false;
   Real ye_atmosphere;
@@ -86,6 +89,7 @@ class TabulatedEOS {
     Kokkos::realloc(m_log_rho, m_nn);
     Kokkos::realloc(m_log_p, m_nn);
     Kokkos::realloc(m_log_e, m_nn);
+    Kokkos::realloc(m_log_h, m_nn);
     if (has_ye) {Kokkos::realloc(m_ye, m_nn);}
 
     // Read rho
@@ -120,6 +124,22 @@ class TabulatedEOS {
     le_min = m_log_e.h_view(0);
     le_max = m_log_e.h_view(m_nn-1);
 
+    // Compute pseudo-enthalpy
+    lh_min = 0;
+    m_log_h.h_view(0) = 0;
+    for (size_t in = 0; in < m_nn-1; in++) {
+      // Spacing between points
+      Real gam = (m_log_p.h_view(in+1) - m_log_p.h_view(in))/dlrho;
+      Real lam = (m_log_e.h_view(in+1) - m_log_e.h_view(in))/dlrho;
+      Real delta = gam - lam;
+      Real Pi = Kokkos::exp(m_log_p(in);
+      Real ei = Kokkos::exp(m_log_e(in);
+      Real w = Pi/(ei + Pi);
+      Real dlnh = gam*Kokkos::log1p(w*Kokkos::expm1(delta*dlrho))/delta;
+
+      m_log_h.h_view(i+1) = m_log_h.h_view(i) + dlnh;
+    }
+
     // Read electron fraction (optional)
     if (has_ye) {
       Real * table_ye = table["Y[e]"];
@@ -138,11 +158,13 @@ class TabulatedEOS {
     m_log_rho.template modify<HostMemSpace>();
     m_log_p.template modify<HostMemSpace>();
     m_log_e.template modify<HostMemSpace>();
+    m_log_h.template modify<HostMemSpace>();
     if (has_ye) {m_ye.template modify<HostMemSpace>();}
 
     m_log_rho.template sync<DevExeSpace>();
     m_log_p.template sync<DevExeSpace>();
     m_log_e.template sync<DevExeSpace>();
+    m_log_h.template sync<DevExeSpace>();
     if (has_ye) {m_ye.template sync<DevExeSpace>();}
   }
 
@@ -172,6 +194,35 @@ class TabulatedEOS {
     auto& lrho_view = GetView<loc>(m_log_rho);
     auto& le_view = GetView<loc>(m_log_e);
     return exp(Interpolate(lrho, lrho_view(lb), lrho_view(ub), le_view(lb), le_view(ub)));
+  }
+
+  template<LocationTag loc>
+  KOKKOS_INLINE_FUNCTION
+  Real GetLogHFromRho(Real rho) const {
+    Real lrho = log(rho);
+    if (lrho < lrho_min) {
+      return 0.0;
+    }
+    int lb = static_cast<int>((lrho-lrho_min)/dlrho);
+    int ub = lb + 1;
+    auto lrho_view = GetView<loc>(m_log_rho);
+    auto lh_view = GetView<loc>(m_log_h);
+    auto lP_view = GetView<loc>(m_log_p);
+    auto le_view = GetView<loc>(m_log_e);
+
+    Real gam = (lP_view(ub) - lP_view(lb))/dlrho;
+    Real lam = (le_view(ub) - le_view(lb))/dlrho;
+    Real delta = gam - lam;
+
+    Real Pi = Kokkos::exp(lP_view(lb));
+    Real ei = Kokkos::exp(le_view(lb));
+
+    Real wi = Pi/(ei + Pi);
+    Real dx = lrho - lrho_view(lb);
+
+    Real dlnh = gam*Kokkos::log1p(wi*Kokkos::expm1(delta*dx))/delta;
+
+    return lh_view(lb) + dlnh;
   }
 
   template<LocationTag loc>
@@ -211,6 +262,36 @@ class TabulatedEOS {
       return 0.0;
     }
     return GetRhoFromVar<loc>(lP, m_log_p);
+  }
+
+  template<LocationTag loc>
+  KOKKOS_INLINE_FUNCTION
+  Real GetRhoFromLogH(Real lnh) const {
+    // Use bisection to find the lower and upper indices of the pseudo-enthalpy
+    int lb = 0;
+    int ub = m_nn-1;
+    auto& lh_view = GetView<loc>(m_log_h);
+    auto& lrho_view = GetView<loc>(m_log_rho);
+    while (ub - lb > 1) {
+      int idx = (lb + ub)/2;
+      if (lh_view(idx) > var) {
+        ub = idx;
+      } else {
+        lb = idx;
+      }
+    }
+
+    // Get the pressure and energy at the lower bound.
+    auto& lP_view = GetView<loc>(m_log_p);
+    auto& le_view = GetView<loc>(m_log_e);
+    Real Pi = Kokkos::exp(lP_view(lb));
+    Real ei = Kokkos::exp(le_view(lb));
+    Real gam = (lP_view(ub) - lP_view(lb))/dlrho;
+    Real wi = Pi/(ei + Pi);
+
+    Real lnrho = lnrho_view(lb) + (lnh - lh_view(lb))/(gam*wi);
+
+    return Kokkos::exp(lnrho);
   }
 
  private:
