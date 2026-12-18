@@ -63,9 +63,10 @@ struct TOVParams {
   Real A;
   Real tau;
   Real r_soft;
+  Real int_radius;
 
   TOVParams(tov::TOVStar& tov_star, bool isotropic_, bool minkowski_,
-            Real omega_, Real q_, Real A_, Real tau_, Real r_soft_) :
+            Real omega_, Real q_, Real A_, Real tau_, Real r_soft_, Real int_radius_) :
       my_tov(std::move(tov_star)) {
     isotropic = isotropic_;
     minkowski = minkowski_;
@@ -74,6 +75,7 @@ struct TOVParams {
     A = A_;
     tau = tau_;
     r_soft = r_soft_;
+    int_radius = int_radius_;
   }
 };
 
@@ -102,6 +104,9 @@ void SolveTOV(ParameterInput *pin, Mesh* pmy_mesh_) {
   // Softening radius
   Real r_soft = pin->GetOrAddReal("problem", "r_soft", 20.0);
 
+  // Integration radius for the multipole calculation
+  Real int_radius = pin->GetOrAddReal("problem", "int_radius", 1.2);
+
   MeshBlockPack *pmbp = pmy_mesh_->pmb_pack;
 
   // If the metric is adaptive or dynamical ADM is enabled, we need to regenerate the
@@ -109,7 +114,8 @@ void SolveTOV(ParameterInput *pin, Mesh* pmy_mesh_) {
   if (pmbp->padm->is_dynamic || pmy_mesh_->adaptive) {
     TOVEOS eos{pin};
     auto my_tov = tov::TOVStar::ConstructTOV(pin, eos, false);
-    ptov_params = new TOVParams(my_tov, isotropic, minkowski, omega, q, A, tau, r_soft);
+    ptov_params = new TOVParams(my_tov, isotropic, minkowski, omega, q, A, tau, r_soft,
+                                int_radius);
   }
 
   if (pmbp->padm->is_dynamic || pmy_mesh_->adaptive == true) {
@@ -145,6 +151,9 @@ void SetupTOV(ParameterInput *pin, Mesh* pmy_mesh_) {
 
   // Softening radius
   Real r_soft = pin->GetOrAddReal("problem", "r_soft", 20.0);
+
+  // Integration radius for the multipole calculation
+  Real int_radius = pin->GetOrAddReal("problem", "int_radius", 1.2);
 
   MeshBlockPack *pmbp = pmy_mesh_->pmb_pack;
 
@@ -452,7 +461,8 @@ void SetupTOV(ParameterInput *pin, Mesh* pmy_mesh_) {
 
   // Copy the TOV to another object for storage if needed.
   if (pmbp->padm->is_dynamic || pmy_mesh_->adaptive == true) {
-    ptov_params = new TOVParams(my_tov, isotropic, minkowski, omega, q, A, tau, r_soft);
+    ptov_params = new TOVParams(my_tov, isotropic, minkowski, omega, q, A, tau, r_soft,
+                                int_radius);
   }
 
   if (pmbp->padm->is_dynamic || pmy_mesh_->adaptive == true) {
@@ -802,6 +812,8 @@ void TOVHistory(HistoryData *pdata, Mesh *pm) {
   auto &w0_ = pm->pmb_pack->pmhd->w0;
   auto &adm = pm->pmb_pack->padm->adm;
 
+  Real R_int = ptov_params->int_radius*ptov_params->my_tov.R_edge;
+
   // loop over all MeshBlocks in this pack
   auto &indcs = pm->pmb_pack->pmesh->mb_indcs;
   auto &size = pm->pmb_pack->pmb->mb_size;
@@ -849,16 +861,18 @@ void TOVHistory(HistoryData *pdata, Mesh *pm) {
     //ModeArray<Real, 3> local_re;
     //ModeArray<Real, 3> local_im;
     // Compute multipole modes for $\ell=2$.
-    Real moment = r;
-    for (int ell = 2; ell <= nmodes; ell++) {
-      moment *= r;
-      for (int em = -ell; em <= ell; em++) {
-        Real ylmR, ylmI;
-        SWSphericalHarm(&ylmR, &ylmI, ell, em, 0, theta, phi);
-        mb_re(ell, em) += vol*w0_(m,IDN,k,j,i)*moment*ylmR;
-        mb_im(ell, em) += vol*w0_(m,IDN,k,j,i)*moment*ylmI;
-        //local_re(ell, em) = vol*w0_(m,IDN,k,j,i)*moment*ylmR;
-        //local_im(ell, em) = vol*w0_(m,IDN,k,j,i)*moment*ylmI;
+    if (r <= R_int) {
+      Real moment = r;
+      for (int ell = 2; ell <= nmodes; ell++) {
+        moment *= r;
+        for (int em = -ell; em <= ell; em++) {
+          Real ylmR, ylmI;
+          SWSphericalHarm(&ylmR, &ylmI, ell, em, 0, theta, phi);
+          mb_re(ell, em) += vol*w0_(m,IDN,k,j,i)*moment*ylmR;
+          mb_im(ell, em) += vol*w0_(m,IDN,k,j,i)*moment*ylmI;
+          //local_re(ell, em) = vol*w0_(m,IDN,k,j,i)*moment*ylmR;
+          //local_im(ell, em) = vol*w0_(m,IDN,k,j,i)*moment*ylmI;
+        }
       }
     }
     /*for (int ell = 2; ell <= 3; ell++) {
